@@ -18,36 +18,87 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      type: ${{ steps.detect.outputs.type }}
     steps:
       - uses: actions/checkout@v7
+      - name: Kraken repo (detect.py), à la version du workflow appelé
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/kraken
+          ref: ${{ job.workflow_sha }}
+          path: .kraken
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      # Sujet p. 5 : exactement une règle à la racine, sinon échec avec la liste des types.
+      - id: detect
+        name: Détection du type de job
+        run: python .kraken/scripts/detect.py .
+
+      # ---------- python : ruff + pytest ----------
       # requirements.txt et requirements-dev.txt sont optionnels (sujet p. 5) :
       # on installe chacun seulement s'il existe, et Kraken fournit lui-même ses outils.
-      - name: Dépendances du job et outils Kraken
+      - name: "python : dépendances du job et outils Kraken"
+        if: steps.detect.outputs.type == 'python'
         run: |
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
           pip install ruff pytest pytest-cov
-      - run: ruff check .
-      - name: Tests unitaires du job
+      - name: "python : lint (ruff)"
+        if: steps.detect.outputs.type == 'python'
+        run: ruff check . --extend-exclude .kraken
+      - name: "python : tests unitaires du job"
+        if: steps.detect.outputs.type == 'python'
         run: pytest -q -m "not quality" --junitxml=reports/junit-unit.xml --cov=app
       # Porte qualité seulement si le dépôt de job en a une (pas de « code 5 accepté »).
-      - name: Porte qualité (si le dépôt de job en a une)
+      - name: "python : porte qualité (si le dépôt de job en a une)"
+        if: steps.detect.outputs.type == 'python'
         run: |
           if [ ! -f tests/test_quality.py ]; then echo "Pas de porte qualité"; exit 0; fi
           pytest -q -m quality --junitxml=reports/junit-quality.xml --cov=app --cov-append --cov-report=xml
+
+      # ---------- dbt : sqlfluff + dbt build (run + test) ----------
+      - name: "dbt : dbt-duckdb, sqlfluff et requirements optionnels"
+        if: steps.detect.outputs.type == 'dbt'
+        run: |
+          pip install "dbt-core==1.12.7" "dbt-duckdb==1.11.1" sqlfluff
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+      - name: "dbt : lint (sqlfluff)"
+        if: steps.detect.outputs.type == 'dbt'
+        run: sqlfluff lint models --dialect duckdb
+      - name: "dbt : tests (dbt build)"
+        if: steps.detect.outputs.type == 'dbt'
+        env:
+          DBT_PROFILES_DIR: .
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "False"
+        run: dbt build
+
+      # ---------- notebook : pas encore géré par ce Kraken (Lab 4) ----------
+      - name: "notebook : type non géré"
+        if: steps.detect.outputs.type == 'notebook'
+        run: |
+          echo "ERREUR : le type notebook n'est pas encore géré par ce Kraken (nbqa ruff + papermill à ajouter)."
+          exit 1
+
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.detect.outputs.type == 'python'
         with:
           name: test-report
           path: reports/
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.detect.outputs.type == 'python'
         with:
           name: coverage-report
           path: coverage.xml
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.detect.outputs.type == 'dbt'
+        with:
+          name: dbt-artifacts
+          path: |
+            target/run_results.json
+            target/manifest.json
 
   build-push:
     needs: lint-test
@@ -71,14 +122,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .kraken
       - name: Choix du Dockerfile
+        env:
+          JOB_TYPE: ${{ needs.lint-test.outputs.type }}
         run: |
           if [ -f Dockerfile ]; then
             echo "Dockerfile du dépôt de job"
             echo "DOCKERFILE=Dockerfile" >> "$GITHUB_ENV"
           else
-            echo "Pas de Dockerfile : images/python/Dockerfile.standalone de Kraken"
+            echo "Pas de Dockerfile : images/${JOB_TYPE}/Dockerfile.standalone de Kraken"
             # Hors du contexte de build : le dossier .kraken ne doit pas finir dans l'image.
-            cp .kraken/images/python/Dockerfile.standalone "$RUNNER_TEMP/Dockerfile.standalone"
+            cp ".kraken/images/${JOB_TYPE}/Dockerfile.standalone" "$RUNNER_TEMP/Dockerfile.standalone"
             rm -rf .kraken
             echo "DOCKERFILE=$RUNNER_TEMP/Dockerfile.standalone" >> "$GITHUB_ENV"
           fi
