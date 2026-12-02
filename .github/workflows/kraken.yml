@@ -23,14 +23,21 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - run: pip install -r requirements-dev.txt
+      # requirements.txt et requirements-dev.txt sont optionnels (sujet p. 5) :
+      # on installe chacun seulement s'il existe, et Kraken fournit lui-même ses outils.
+      - name: Dépendances du job et outils Kraken
+        run: |
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+          pip install ruff pytest pytest-cov
       - run: ruff check .
       - name: Tests unitaires du job
         run: pytest -q -m "not quality" --junitxml=reports/junit-unit.xml --cov=app
-      - name: Porte qualité (pytest -m quality)
-        run: pytest -q -m quality --junitxml=reports/junit-quality.xml --cov=app --cov-append --cov-report=xml
+      # Porte qualité seulement si le dépôt de job en a une (pas de « code 5 accepté »).
+      - name: Porte qualité (si le dépôt de job en a une)
+        run: |
+          if [ ! -f tests/test_quality.py ]; then echo "Pas de porte qualité"; exit 0; fi
+          pytest -q -m quality --junitxml=reports/junit-quality.xml --cov=app --cov-append --cov-report=xml
       - uses: actions/upload-artifact@v7
         if: always()
         with:
