@@ -36,6 +36,22 @@ jobs:
         name: Détection du type de job
         run: python .kraken/scripts/detect.py .
 
+      # Sujet p. 8 et 10 : « un manifeste invalide bloque le merge » -> validé dès la PR,
+      # pas seulement au déploiement. Même validateur que deploy-dev (render_dag.py),
+      # avec une image et une sortie factices : rien n'est écrit ni poussé.
+      - name: Validation du manifeste (kraken.yml)
+        run: |
+          if [ ! -f kraken.yml ]; then echo "Pas de kraken.yml : rien à valider (pas de déploiement)"; exit 0; fi
+          pip install -q pyyaml==6.0.3
+          python .kraken/scripts/render_dag.py \
+            --manifest kraken.yml \
+            --dag-id "${{ github.event.repository.name }}" \
+            --image "ghcr.io/kraken/validation@sha256:$(printf 'a%.0s' {1..64})" \
+            --commit "$GITHUB_SHA" \
+            --env dev \
+            --out-dir "$RUNNER_TEMP/dag-validation"
+          echo "kraken.yml valide"
+
       # ---------- python : ruff + pytest ----------
       # requirements.txt et requirements-dev.txt sont optionnels (sujet p. 5) :
       # on installe chacun seulement s'il existe, et Kraken fournit lui-même ses outils.
@@ -75,12 +91,21 @@ jobs:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "False"
         run: dbt build
 
-      # ---------- notebook : pas encore géré par ce Kraken (Lab 4) ----------
-      - name: "notebook : type non géré"
+      # ---------- notebook : nbqa ruff + exécution papermill (smoke run) ----------
+      - name: "notebook : papermill, nbqa, ruff et requirements optionnels"
         if: steps.detect.outputs.type == 'notebook'
         run: |
-          echo "ERREUR : le type notebook n'est pas encore géré par ce Kraken (nbqa ruff + papermill à ajouter)."
-          exit 1
+          pip install papermill ipykernel nbqa ruff
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+      - name: "notebook : lint (nbqa ruff)"
+        if: steps.detect.outputs.type == 'notebook'
+        run: nbqa ruff main.ipynb
+      - name: "notebook : tests (exécution papermill)"
+        if: steps.detect.outputs.type == 'notebook'
+        run: |
+          mkdir -p reports
+          papermill main.ipynb reports/main.executed.ipynb --kernel python3
 
       - uses: actions/upload-artifact@v7
         if: always() && steps.detect.outputs.type == 'python'
@@ -99,6 +124,11 @@ jobs:
           path: |
             target/run_results.json
             target/manifest.json
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.detect.outputs.type == 'notebook'
+        with:
+          name: notebook-execute
+          path: reports/main.executed.ipynb
 
   build-push:
     needs: lint-test
